@@ -150,6 +150,7 @@ type CustomerHistory = {
     paymentMethod: string;
     installments: number;
     receiptCode?: string | null;
+    description?: string;
   }>;
 };
 type PaymentReceipt = {
@@ -896,6 +897,7 @@ export default function HomePage() {
                   data={data}
                   open={() => openSale(false)}
                   scan={() => openSale(true)}
+                  openManual={() => setModal("manualSale")}
                 />
               )}
               {view === "cobrancas" && (
@@ -993,6 +995,13 @@ export default function HomePage() {
         saving={saving}
         data={data}
         initialProductId={saleProductId}
+      />
+      <ManualSaleDialog
+        open={modal === "manualSale"}
+        close={() => setModal(null)}
+        save={submit}
+        saving={saving}
+        customers={data.customers}
       />
       <SupplierBillDialog
         open={modal === "supplierBill"}
@@ -1954,7 +1963,7 @@ function CustomerHistoryDialog({
                     <div className="history-row" key={purchase.saleId}>
                       <div>
                         <b>Venda #{purchase.saleId}</b>
-                        <small>{new Date(purchase.soldAt).toLocaleDateString("pt-BR")} • {purchase.installments > 1 ? purchase.installments + " parcelas" : purchase.paymentMethod}</small>
+                        <small>{new Date(purchase.soldAt).toLocaleDateString("pt-BR")} • {purchase.description ? purchase.description + " • " : ""}{purchase.installments > 1 ? purchase.installments + " parcelas" : purchase.paymentMethod}</small>
                       </div>
                       <strong>{money(purchase.total)}</strong>
                     </div>
@@ -1992,10 +2001,12 @@ function SalesView({
   data,
   open,
   scan,
+  openManual,
 }: {
   data: Data;
   open: () => void;
   scan: () => void;
+  openManual: () => void;
 }) {
   return (
     <>
@@ -2005,7 +2016,10 @@ function SalesView({
         action={
           <div className="page-actions">
             <Button variant="outline" onClick={open}>
-              <Plus /> Manual
+              <ShoppingBag /> Com produtos
+            </Button>
+            <Button variant="outline" onClick={openManual}>
+              <Plus /> Venda avulsa
             </Button>
             <Button onClick={scan}>
               <Barcode /> Vender com câmera
