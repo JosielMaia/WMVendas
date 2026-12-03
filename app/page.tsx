@@ -935,7 +935,7 @@ export default function HomePage() {
                   }}
                 />
               )}
-              {view === "organizar" && <OrganizerView api={api} notify={notify} />}
+              {view === "organizar" && <OrganizerView api={api} notify={notify} customers={data.customers.map(customer => ({ id: customer.id, name: customer.name, phone: customer.phone }))} />}
               {view === "loja" && <StoreAdmin api={api} notify={notify} />}
               {view === "equipe" && canManage && (
                 <TeamView
