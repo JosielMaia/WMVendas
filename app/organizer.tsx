@@ -46,7 +46,7 @@ type SpeechRecognitionLike = {
   stop: () => void;
 };
 
-export function OrganizerView({ api, notify }: { api: (action: string, payload?: Record<string, unknown>) => Promise<any>; notify: (message: string) => void }) {
+export function OrganizerView({ api, notify, customers = [] }: { api: (action: string, payload?: Record<string, unknown>) => Promise<any>; notify: (message: string) => void; customers?: Array<{ id: number; name: string; phone: string }> }) {
   const [records, setRecords] = useState<RecordItem[]>([]);
   const [scope, setScope] = useState<"store" | "personal">("store");
   const [showForm, setShowForm] = useState(false);
@@ -57,6 +57,8 @@ export function OrganizerView({ api, notify }: { api: (action: string, payload?:
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("pix");
   const [description, setDescription] = useState("");
+  const [personName, setPersonName] = useState("");
+  const [personPhone, setPersonPhone] = useState("");
   const [voiceText, setVoiceText] = useState("");
   const [voiceListening, setVoiceListening] = useState(false);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -144,6 +146,8 @@ export function OrganizerView({ api, notify }: { api: (action: string, payload?:
       });
       formElement.reset();
       setDescription("");
+      setPersonName("");
+      setPersonPhone("");
       setVoiceText("");
       setShowForm(false);
       setFilter(["income","expense"].includes(entryType) ? "paid" : "open");
@@ -234,8 +238,8 @@ export function OrganizerView({ api, notify }: { api: (action: string, payload?:
           </div></div>}
         </div>
         <div className="organizer-form-grid">
-          <label>Nome da pessoa (opcional)<input name="personName" placeholder="Ex.: Maria, fornecedor..." /></label>
-          <label>WhatsApp (opcional)<input name="personPhone" inputMode="tel" placeholder="(91) 99999-9999" /></label>
+          <label>Nome da pessoa (opcional)<input name="personName" list="organizer-customer-options" value={personName} onChange={event => { const value = event.target.value; setPersonName(value); const match = customers.find(customer => customer.name.trim().toLocaleLowerCase("pt-BR") === value.trim().toLocaleLowerCase("pt-BR")); if (match) setPersonPhone(match.phone || ""); }} placeholder="Digite para buscar um cliente..." autoComplete="off" /><datalist id="organizer-customer-options">{customers.map(customer => <option key={customer.id} value={customer.name}>{customer.phone}</option>)}</datalist></label>
+          <label>WhatsApp (opcional)<input name="personPhone" value={personPhone} onChange={event => setPersonPhone(event.target.value)} inputMode="tel" placeholder="(91) 99999-9999" /></label>
           <label className="wide">Descrição<input name="description" value={description} onChange={event => setDescription(event.target.value)} required minLength={2} placeholder="Ex.: comprei um perfume para Maria" /></label>
           <label>Valor total<input name="amount" required inputMode="decimal" placeholder="0,00" /></label>
           <label>Categoria<input name="category" defaultValue={scope === "store" ? "Outros" : "Casa"} /></label>
