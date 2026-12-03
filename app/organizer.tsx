@@ -20,7 +20,8 @@ type RecordItem = {
   notes: string | null;
   reminderAt: string | null;
   paidAt: string | null;
-  payments: Array<{ id:number; amount:number; paymentMethod:string; paidAt:string; notes:string | null }>;
+  payments: Array<{ id:number; amount:number; paymentMethod:string; paidAt:string; notes:string | null; installmentId?: number | null }>;
+  installments?: Array<{ id:number; installmentNumber:number; amount:number; paidAmount:number; dueDate:string; status:"open"|"partial"|"paid" }>;
 };
 
 const money = (value: number) => new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(value || 0);
@@ -54,6 +55,7 @@ export function OrganizerView({ api, notify, customers = [] }: { api: (action: s
   const [saving, setSaving] = useState(false);
   const [filter, setFilter] = useState("open");
   const [payingId, setPayingId] = useState<number | null>(null);
+  const [payingInstallmentId, setPayingInstallmentId] = useState<number | null>(null);
   const [paymentAmount, setPaymentAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("pix");
   const [description, setDescription] = useState("");
@@ -124,6 +126,20 @@ export function OrganizerView({ api, notify, customers = [] }: { api: (action: s
     const amountRaw = String(form.get("amount") || "").trim();
     const amount = Number(amountRaw.includes(",") ? amountRaw.replace(/\./g, "").replace(",", ".") : amountRaw);
     const entryType = String(form.get("entryType") || "expense");
+    const installmentCount = Number(form.get("installmentCount") || 1);
+    const installmentInterval = Number(form.get("installmentInterval") || 30);
+    if (!Number.isInteger(installmentCount) || installmentCount < 1 || installmentCount > 60) {
+      notify("Escolha uma quantidade válida de parcelas.");
+      return;
+    }
+    if (installmentCount > 1 && ["income","expense"].includes(entryType)) {
+      notify("Entradas e despesas imediatas não podem ser parceladas.");
+      return;
+    }
+    if (installmentCount > 1 && !String(form.get("dueDate") || "")) {
+      notify("Informe o vencimento da primeira parcela.");
+      return;
+    }
     if (!Number.isFinite(amount) || amount <= 0) {
       notify("Informe um valor maior que zero.");
       return;
@@ -139,6 +155,8 @@ export function OrganizerView({ api, notify, customers = [] }: { api: (action: s
         category: String(form.get("category") || "Outros"),
         paymentMethod: String(form.get("paymentMethod") || "outro"),
         amount,
+        installmentCount,
+        installmentInterval,
         occurredAt: String(form.get("occurredAt") || today()),
         dueDate: String(form.get("dueDate") || ""),
         reminderAt: String(form.get("reminderAt") || ""),
@@ -160,18 +178,21 @@ export function OrganizerView({ api, notify, customers = [] }: { api: (action: s
     }
   }
 
-  async function registerPayment(item: RecordItem) {
+  async function registerPayment(item: RecordItem, installmentId?: number) {
     const raw = paymentAmount.trim();
     const amount = Number(raw.includes(",") ? raw.replace(/\./g, "").replace(",", ".") : raw);
-    const balance = Math.max(0, item.amount - item.paidAmount);
+    const selectedInstallment = installmentId ? item.installments?.find(part => part.id === installmentId) : undefined;
+    const balance = selectedInstallment ? Math.max(0, selectedInstallment.amount - selectedInstallment.paidAmount) : Math.max(0, item.amount - item.paidAmount);
     if (!Number.isFinite(amount) || amount <= 0 || amount > balance + 0.001) {
       notify("Confira o valor. Ele não pode ser maior que o saldo em aberto.");
       return;
     }
     setSaving(true);
     try {
-      await api("record_personal_payment", { id: item.id, amount, paymentMethod });
+      if (installmentId) await api("record_personal_installment_payment", { id: item.id, installmentId, amount, paymentMethod });
+      else await api("record_personal_payment", { id: item.id, amount, paymentMethod });
       setPayingId(null);
+      setPayingInstallmentId(null);
       setPaymentAmount("");
       notify("Pagamento registrado e saldo atualizado.");
       await refresh();
@@ -245,7 +266,9 @@ export function OrganizerView({ api, notify, customers = [] }: { api: (action: s
           <label>Categoria<input name="category" defaultValue={scope === "store" ? "Outros" : "Casa"} /></label>
           <label>Forma de pagamento/recebimento<select name="paymentMethod" defaultValue="pix"><option value="pix">PIX</option><option value="dinheiro">Dinheiro</option><option value="transferencia">Transferência</option><option value="cartao">Cartão</option><option value="outro">Outro</option></select></label>
           <label>Data do registro<input name="occurredAt" type="date" defaultValue={today()} /></label>
-          <label>Data de vencimento (se houver)<input name="dueDate" type="date" /></label>
+          <label>Quantidade de parcelas<select name="installmentCount" defaultValue="1">{Array.from({length:24},(_,i)=><option key={i+1} value={i+1}>{i+1} {i===0?"parcela":"parcelas"}</option>)}</select></label>
+          <label>Intervalo entre parcelas<select name="installmentInterval" defaultValue="30"><option value="15">A cada 15 dias</option><option value="30">A cada 30 dias</option></select></label>
+          <label>Vencimento da primeira parcela<input name="dueDate" type="date" /></label>
           <label className="wide">Lembrete (opcional)<input name="reminderAt" type="datetime-local" /></label>
           <label className="wide">Observações<textarea name="notes" rows={2} placeholder="Detalhes para não esquecer..." /></label>
         </div>
@@ -273,15 +296,27 @@ export function OrganizerView({ api, notify, customers = [] }: { api: (action: s
               <small>{typeLabels[item.entryType] || "Registro"}{item.personName ? ` · ${item.personName}` : ""}</small>
               <p>{item.category} · Registrado em {dateLabel(item.occurredAt)}{item.dueDate ? ` · Vencimento ${dateLabel(item.dueDate)}` : ""}{item.reminderAt ? ` · Lembrete ${new Date(item.reminderAt).toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"})}` : ""}</p>
               {item.notes && <p className="organizer-notes">{item.notes}</p>}
+              {item.installments && item.installments.length > 0 && <div className="organizer-payment-history">
+                <b>Parcelas</b>
+                {item.installments.map(part => {
+                  const partBalance = Math.max(0, part.amount - part.paidAmount);
+                  const partStatus = part.status === "paid" ? "Quitada" : part.status === "partial" ? "Parcial" : "Em aberto";
+                  return <span key={part.id}>
+                    Parcela {part.installmentNumber}/{item.installments!.length} · {money(part.amount)} · {partStatus} · Vence {dateLabel(part.dueDate)}
+                    {part.paidAmount > 0 ? ` · Pago ${money(part.paidAmount)}` : ""}
+                    {partBalance > 0 && <button type="button" onClick={() => { setPayingId(item.id); setPayingInstallmentId(part.id); setPaymentAmount(partBalance.toFixed(2).replace(".", ",")); }}>Registrar pagamento desta parcela</button>}
+                  </span>;
+                })}
+              </div>}
               {item.payments?.length > 0 && <div className="organizer-payment-history"><b>Histórico de pagamentos</b>{item.payments.map(payment => <span key={payment.id}>{money(payment.amount)} · {payment.paymentMethod} · {new Date(payment.paidAt).toLocaleDateString("pt-BR")}</span>)}</div>}
-              {balance > 0 && <div className="organizer-record-actions">
-                <button onClick={() => { setPayingId(payingId === item.id ? null : item.id); setPaymentAmount(balance.toFixed(2).replace(".", ",")); }}><Check/> Registrar pagamento/recebimento</button>
+              {balance > 0 && (!item.installments || item.installments.length === 0) && <div className="organizer-record-actions">
+                <button onClick={() => { setPayingId(payingId === item.id ? null : item.id); setPayingInstallmentId(null); setPaymentAmount(balance.toFixed(2).replace(".", ",")); }}><Check/> Registrar pagamento/recebimento</button>
                 {link && <a href={link} target="_blank" rel="noreferrer"><MessageCircle/> Lembrar no WhatsApp</a>}
               </div>}
               {payingId === item.id && <div className="organizer-payment">
                 <label>Valor recebido/pago<input value={paymentAmount} onChange={event => setPaymentAmount(event.target.value)} inputMode="decimal"/></label>
                 <label>Forma<select value={paymentMethod} onChange={event => setPaymentMethod(event.target.value)}><option value="pix">PIX</option><option value="dinheiro">Dinheiro</option><option value="transferencia">Transferência</option><option value="cartao">Cartão</option><option value="outro">Outro</option></select></label>
-                <button disabled={saving} onClick={() => void registerPayment(item)}>{saving ? "Salvando..." : "Confirmar"}</button>
+                <button disabled={saving} onClick={() => void registerPayment(item, payingInstallmentId || undefined)}>{saving ? "Salvando..." : "Confirmar"}</button>
               </div>}
             </div>
             <div className="organizer-record-value"><strong>{money(item.amount)}</strong><small>Saldo {money(balance)}</small></div>
