@@ -422,6 +422,7 @@ export default function HomePage() {
       | "sale"
       | "scanner"
       | "saleScanner"
+      | "manualSale"
       | "supplierBill"
       | null
     >(null),
