@@ -4322,6 +4322,146 @@ function SaleDialog({
     </Dialog>
   );
 }
+function ManualSaleDialog({
+  open, close, save, saving, customers,
+}: {
+  open: boolean; close: () => void;
+  save: (action: string, payload: Record<string, unknown>) => Promise<any>;
+  saving: boolean; customers: Customer[];
+}) {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Belem" }).format(new Date());
+  const [customerId, setCustomerId] = useState("");
+  const [description, setDescription] = useState("");
+  const [total, setTotal] = useState("");
+  const [soldAt, setSoldAt] = useState(today);
+  const [firstDueDate, setFirstDueDate] = useState(today);
+  const [count, setCount] = useState("2");
+  const [paymentMethod, setPaymentMethod] = useState("dinheiro");
+  const [paidDates, setPaidDates] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!open) return;
+    setCustomerId(""); setDescription(""); setTotal(""); setSoldAt(today);
+    setFirstDueDate(today); setCount("2"); setPaymentMethod("dinheiro");
+    setPaidDates([]); setError("");
+  }, [open]);
+  const totalValue = Number(total.replace(/\./g, "").replace(",", "."));
+  const cents = Number.isFinite(totalValue) ? Math.round(totalValue * 100) : 0;
+  const installmentsCount = Math.max(1, Math.min(12, Number(count) || 1));
+  function dueDate(index: number) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(firstDueDate)) return "";
+    const [year, month, day] = firstDueDate.split("-").map(Number);
+    const date = new Date(Date.UTC(year, month - 1 + index, 1));
+    const last = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+    return [date.getUTCFullYear(), String(date.getUTCMonth() + 1).padStart(2, "0"), String(Math.min(day, last)).padStart(2, "0")].join("-");
+  }
+  const base = Math.floor(cents / installmentsCount);
+  const schedule = Array.from({ length: installmentsCount }, (_, index) => ({
+    dueDate: dueDate(index),
+    amount: (index === installmentsCount - 1 ? cents - base * (installmentsCount - 1) : base) / 100,
+    paidAt: paidDates[index] || null,
+  }));
+  async function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault(); setError("");
+    if (!customerId) return setError("Selecione a cliente.");
+    if (!description.trim()) return setError("Informe a descrição da venda.");
+    if (!Number.isFinite(totalValue) || totalValue <= 0) return setError("Informe um valor total válido.");
+    if (!soldAt || !firstDueDate || schedule.some((item) => !item.dueDate || item.amount <= 0)) return setError("Revise as datas e os valores das parcelas.");
+    if (schedule.some((item) => item.paidAt && item.paidAt < soldAt)) return setError("O pagamento não pode ser anterior à venda.");
+    try {
+      await save("create_manual_sale", {
+        customerId: Number(customerId), description: description.trim(),
+        total: totalValue, soldAt, paymentMethod, installments: schedule,
+        operationId: crypto.randomUUID(),
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Não foi possível registrar a venda.");
+    }
+  }
+  return (
+    <Dialog open={open} onOpenChange={(value) => !value && close()}>
+      <DialogContent className="express-sale-dialog">
+        <DialogHeader>
+          <DialogTitle>Venda avulsa</DialogTitle>
+          <DialogDescription>Registre uma venda sem produto cadastrado e sem movimentar o estoque. Informe a data original e marque os recebimentos que já aconteceram.</DialogDescription>
+        </DialogHeader>
+        <form onSubmit={send} className="form">
+          <div className="field full">
+            <Label>Cliente</Label>
+            <Select value={customerId} onValueChange={setCustomerId}>
+              <SelectTrigger><SelectValue placeholder="Selecione a cliente" /></SelectTrigger>
+              <SelectContent>{customers.map((customer) => <SelectItem key={customer.id} value={String(customer.id)}>{customer.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div className="field full">
+            <Label>Descrição da venda</Label>
+            <Input value={description} onChange={(event) => setDescription(event.target.value)} maxLength={160} placeholder="Ex.: Compra de roupas, encomenda, serviço..." />
+          </div>
+          <div className="field">
+            <Label>Valor total (R$)</Label>
+            <Input value={total} onChange={(event) => setTotal(event.target.value)} inputMode="decimal" placeholder="0,00" />
+          </div>
+          <div className="field">
+            <Label>Data original da venda</Label>
+            <Input type="date" value={soldAt} onChange={(event) => setSoldAt(event.target.value)} />
+          </div>
+          <div className="field">
+            <Label>Quantidade de parcelas</Label>
+            <Select value={count} onValueChange={(value) => { setCount(value); setPaidDates((dates) => dates.slice(0, Number(value))); }}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>{Array.from({ length: 12 }, (_, index) => <SelectItem key={index + 1} value={String(index + 1)}>{index + 1}x</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+          <div className="field">
+            <Label>Primeiro vencimento</Label>
+            <Input type="date" value={firstDueDate} onChange={(event) => setFirstDueDate(event.target.value)} />
+          </div>
+          <div className="field full">
+            <Label>Forma de recebimento</Label>
+            <Select value={paymentMethod} onValueChange={setPaymentMethod}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="dinheiro">Dinheiro</SelectItem>
+                <SelectItem value="pix">PIX</SelectItem>
+                <SelectItem value="cartao">Cartão</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="field full">
+            <Label>Parcelas e pagamentos já realizados</Label>
+            <div className="space-y-2 rounded-lg border p-3">
+              {schedule.map((item, index) => (
+                <div key={index} className="grid grid-cols-[1fr_auto] items-center gap-2 border-b pb-2 last:border-0 last:pb-0">
+                  <div>
+                    <b>{index + 1}ª parcela · {money(item.amount)}</b>
+                    <small className="block text-muted-foreground">Vencimento: {item.dueDate ? new Date(item.dueDate + "T12:00:00").toLocaleDateString("pt-BR") : "Defina a data"}</small>
+                  </div>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={!!paidDates[index]} onChange={(event) => setPaidDates((dates) => { const next = [...dates]; next[index] = event.target.checked ? today : ""; return next; })} />
+                    Recebida
+                  </label>
+                  {paidDates[index] && <div className="col-span-2 grid grid-cols-[auto_1fr] items-center gap-2"><Label>Data do recebimento</Label><Input type="date" value={paidDates[index]} onChange={(event) => setPaidDates((dates) => { const next = [...dates]; next[index] = event.target.value; return next; })} /></div>}
+                </div>
+              ))}
+            </div>
+            <small className="text-muted-foreground">Marque somente as parcelas já pagas. Os recebimentos serão lançados no Caixa nas datas informadas.</small>
+          </div>
+          {error && <p className="field full text-sm text-red-600">{error}</p>}
+          <div className="field full rounded-lg bg-muted/50 p-3">
+            <div className="flex justify-between"><span>Total da venda</span><b>{money(Math.max(0, cents) / 100)}</b></div>
+            <div className="flex justify-between"><span>Já recebido</span><b>{money(schedule.filter((item) => item.paidAt).reduce((sum, item) => sum + item.amount, 0))}</b></div>
+            <div className="flex justify-between"><span>Saldo a receber</span><b>{money(schedule.filter((item) => !item.paidAt).reduce((sum, item) => sum + item.amount, 0))}</b></div>
+          </div>
+          <div className="dialog-actions">
+            <Button type="button" variant="ghost" onClick={close}>Cancelar</Button>
+            <Button type="submit" disabled={saving || !customers.length || !totalValue || totalValue <= 0}>{saving ? <Loader2 className="spin" /> : <CircleDollarSign />} Registrar venda</Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function DialogActions({
   close,
   saving,
