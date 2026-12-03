@@ -473,7 +473,7 @@ Deno.serve(async (req) => {
         const code = String(sale.receipt_code || `sale-${sale.id}`);
         if (!receiptMap.has(code)) receiptMap.set(code,{receiptCode:code,firstSaleId:Number(sale.id),customerName:sale.wm_customers?.name||"Cliente avulso",customerPhone:sale.wm_customers?.phone||"",subtotal:0,discount:0,total:0,paymentMethod:sale.payment_method||"",installments:Number(sale.installments||1),soldAt:sale.sold_at,items:[],installmentDates:[]});
         const receipt=receiptMap.get(code),quantity=Number(sale.quantity||1),lineTotal=Number(sale.total||0),discount=Number(sale.discount||0),unitPrice=Number(sale.wm_products?.sale_price||0);
-        receipt.firstSaleId=Math.min(receipt.firstSaleId,Number(sale.id));receipt.subtotal+=unitPrice*quantity;receipt.discount+=discount;receipt.total+=lineTotal;
+        receipt.firstSaleId=Math.min(receipt.firstSaleId,Number(sale.id));receipt.subtotal+=sale.wm_products?unitPrice*quantity:lineTotal;receipt.discount+=discount;receipt.total+=lineTotal;
         receipt.items.push({name:sale.wm_products?.name||sale.description||"Produto",quantity,unitPrice: sale.wm_products?.sale_price ? unitPrice : lineTotal,lineTotal});
       }
       const receivableRows=[...paidRows,...pendingRows];
