@@ -88,7 +88,7 @@ function loanLateCharges(loan:any, installment:any, normalPaidTotal:number, inte
   return {daysLate,latePenalty:penalty,lateInterest:interest,lateCharges:Number((penalty+interest).toFixed(2)),contractualInterest,interestPaid:interestOnlyPaidTotal,remainingInterest:interestRemaining,principalRemaining,principalPaid:Math.min(normalPaidTotal,principalAmount),totalDue:Number((baseRemaining+penalty+interest).toFixed(2))};
 }
 
-const sellerActions=new Set(["session_check","list","barcode_lookup","logout","create_customer","create_sale","create_express_sale","create_product","update_product","mark_paid","customer_history","update_store_order_status","create_loan","update_loan","cancel_loan","record_loan_payment","record_loan_interest_payment","personal_records_list","create_personal_record","record_personal_payment"]);
+const sellerActions=new Set(["session_check","list","barcode_lookup","logout","create_customer","create_sale","create_express_sale","create_manual_sale","create_product","update_product","mark_paid","customer_history","update_store_order_status","create_loan","update_loan","cancel_loan","record_loan_payment","record_loan_interest_payment","personal_records_list","create_personal_record","record_personal_payment"]);
 const viewerActions=new Set(["session_check","list","barcode_lookup","logout"]);
 function canRun(role:string,action:string){return role==="owner"||role==="admin"||(role==="seller"&&sellerActions.has(action))||(role==="viewer"&&viewerActions.has(action))}
 async function audit(session:{tenantId:string;userId:string|null;memberId:string|null;role:string|null},eventType:string,entityType:string,entityId:string|null,metadata:Record<string,unknown>={}){
@@ -421,7 +421,7 @@ Deno.serve(async (req) => {
         : new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).toISOString().slice(0,10);
       const [cash, sales, paymentRows, pendingReceivables, paidBills, loans, loanInstallments, loanPayments, loanPolicy] = await Promise.all([
         db.from("wm_cash_entries").select("id,kind,category,description,amount,payment_method,occurred_at,source_type,source_id").eq("tenant_id",tenantId).gte("occurred_at",startDate).limit(300),
-        db.from("wm_sales").select("id,receipt_code,customer_id,quantity,total,discount,cost_total,payment_method,installments,sold_at,wm_products(name,sale_price),wm_customers(name,phone)").eq("tenant_id",tenantId).gte("sold_at",startDate),
+        db.from("wm_sales").select("id,receipt_code,customer_id,quantity,total,discount,cost_total,payment_method,installments,sold_at,description,wm_products(name,sale_price),wm_customers(name,phone)").eq("tenant_id",tenantId).gte("sold_at",startDate),
         db.from("wm_receivable_payments").select("id,receivable_id,customer_id,amount,paid_at,payment_method,notes,wm_customers(name,phone),wm_receivables(sale_id,installment_number,amount,due_date)").eq("tenant_id",tenantId).gte("paid_at",startDate).order("paid_at",{ascending:false}),
         db.from("wm_receivables").select("id,sale_id,amount,due_date,paid_at,status,installment_number,wm_customers(name)").eq("tenant_id",tenantId).eq("status","pending").order("due_date"),
         db.from("wm_supplier_bills").select("id,amount,paid_at,supplier_name").eq("tenant_id",tenantId).eq("status","paid").gte("paid_at",startDate),
@@ -474,7 +474,7 @@ Deno.serve(async (req) => {
         if (!receiptMap.has(code)) receiptMap.set(code,{receiptCode:code,firstSaleId:Number(sale.id),customerName:sale.wm_customers?.name||"Cliente avulso",customerPhone:sale.wm_customers?.phone||"",subtotal:0,discount:0,total:0,paymentMethod:sale.payment_method||"",installments:Number(sale.installments||1),soldAt:sale.sold_at,items:[],installmentDates:[]});
         const receipt=receiptMap.get(code),quantity=Number(sale.quantity||1),lineTotal=Number(sale.total||0),discount=Number(sale.discount||0),unitPrice=Number(sale.wm_products?.sale_price||0);
         receipt.firstSaleId=Math.min(receipt.firstSaleId,Number(sale.id));receipt.subtotal+=unitPrice*quantity;receipt.discount+=discount;receipt.total+=lineTotal;
-        receipt.items.push({name:sale.wm_products?.name||"Produto",quantity,unitPrice,lineTotal});
+        receipt.items.push({name:sale.wm_products?.name||sale.description||"Produto",quantity,unitPrice: sale.wm_products?.sale_price ? unitPrice : lineTotal,lineTotal});
       }
       const receivableRows=[...paidRows,...pendingRows];
       for (const receipt of receiptMap.values()) receipt.installmentDates=receivableRows.filter((item:any)=>Number(item.sale_id)===receipt.firstSaleId).map((item:any)=>({number:Number(item.installment_number),dueDate:item.due_date,amount:Number(item.amount),status:item.status})).sort((a:any,b:any)=>a.number-b.number);
@@ -943,6 +943,45 @@ Deno.serve(async (req) => {
       if(error)return reply({error:error.message},400);
       return reply({message:"Venda concluída com sucesso",receipt:data});
     }
+    if (action === "create_manual_sale") {
+      const customerId=Number(body.customerId);
+      const total=Number(String(body.total||"").replace(",","."));
+      const description=String(body.description||"").trim();
+      const soldDate=String(body.soldAt||"").trim();
+      const paymentMethod=String(body.paymentMethod||"dinheiro");
+      const installments=body.installments;
+      const operationId=String(body.operationId||"");
+      if(!Number.isInteger(customerId)||customerId<1)return reply({error:"Selecione uma cliente válida."},400);
+      if(!description||description.length>160)return reply({error:"Informe uma descrição de até 160 caracteres."},400);
+      if(!Number.isFinite(total)||total<=0)return reply({error:"Informe um valor total válido."},400);
+      if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(soldDate))return reply({error:"Informe a data original da venda."},400);
+      if(!["dinheiro","pix","cartao"].includes(paymentMethod))return reply({error:"Forma de pagamento inválida."},400);
+      if(!Array.isArray(installments)||installments.length<1||installments.length>12)return reply({error:"Informe de 1 a 12 parcelas."},400);
+      if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(operationId))return reply({error:"Identificador da operação inválido."},400);
+      const soldAt=new Date(soldDate+"T12:00:00-03:00").toISOString();
+      const normalizedInstallments=installments.map((item:any)=>({
+        dueDate:String(item?.dueDate||""),
+        amount:Number(String(item?.amount||"").replace(",", ".")),
+        paidAt:item?.paidAt?new Date(String(item.paidAt)+"T12:00:00-03:00").toISOString():null
+      }));
+      if(normalizedInstallments.some((item:any)=>!/^\\d{4}-\\d{2}-\\d{2}$/.test(item.dueDate)||!Number.isFinite(item.amount)||item.amount<=0||(item.paidAt&&!Number.isFinite(Date.parse(item.paidAt)))))return reply({error:"Revise os valores, vencimentos e datas de pagamento das parcelas."},400);
+      const {data,error}=await db.rpc("wm_register_manual_sale",{
+        p_tenant_id:sessionTenantId,
+        p_customer_id:customerId,
+        p_description:description,
+        p_total:total,
+        p_sold_at:soldAt,
+        p_payment_method:paymentMethod,
+        p_installments:normalizedInstallments,
+        p_operation_id:operationId
+      });
+      if(error)return reply({error:error.message},400);
+      await audit(session,"sale.manual_historical_created","sale",String(data?.saleId||""),{
+        customerId,description,total,installmentCount:normalizedInstallments.length,
+        paidInstallments:normalizedInstallments.filter((item:any)=>item.paidAt).length
+      });
+      return reply({message:data?.duplicate?"Esta venda já havia sido registrada.":"Venda avulsa registrada com sucesso.",sale:data});
+    }
     if (action === "create_sale") return reply({error:"Use a Venda Expressa para registrar com segurança."},410);
     if (action === "mark_paid") {
       const id=Number(body.id);
@@ -988,7 +1027,7 @@ Deno.serve(async (req) => {
       const [{data:customer,error:customerError},{data:receivables,error:receivableError},{data:sales,error:salesError},{data:payments,error:paymentsError},{data:loans,error:loansError},{data:loanInstallments,error:loanInstallmentsError},{data:loanPayments,error:loanPaymentsError}]=await Promise.all([
         db.from("wm_customers").select("id,name,phone").eq("tenant_id",sessionTenantId).eq("id",customerId).maybeSingle(),
         db.from("wm_receivables").select("id,sale_id,installment_number,amount,due_date,status,paid_at").eq("tenant_id",sessionTenantId).eq("customer_id",customerId).order("due_date",{ascending:false}),
-        db.from("wm_sales").select("id,total,discount,sold_at,payment_method,installments,receipt_code").eq("tenant_id",sessionTenantId).eq("customer_id",customerId).order("sold_at",{ascending:false}),
+        db.from("wm_sales").select("id,total,discount,sold_at,payment_method,installments,receipt_code,description").eq("tenant_id",sessionTenantId).eq("customer_id",customerId).order("sold_at",{ascending:false}),
         db.from("wm_receivable_payments").select("id,receivable_id,customer_id,amount,paid_at,payment_method,notes,entry_type,created_at").eq("tenant_id",sessionTenantId).eq("customer_id",customerId).order("paid_at",{ascending:false}),
         db.from("wm_loans").select("id,principal,interest_rate,interest_amount,total_amount,start_date,due_date,installments,frequency,status,notes").eq("tenant_id",sessionTenantId).eq("customer_id",customerId).order("created_at",{ascending:false}),
         db.from("wm_loan_installments").select("id,loan_id,installment_number,due_date,amount,status,paid_at").eq("tenant_id",sessionTenantId).order("due_date"),
