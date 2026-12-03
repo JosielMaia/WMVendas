@@ -954,7 +954,7 @@ Deno.serve(async (req) => {
       if(!Number.isInteger(customerId)||customerId<1)return reply({error:"Selecione uma cliente válida."},400);
       if(!description||description.length>160)return reply({error:"Informe uma descrição de até 160 caracteres."},400);
       if(!Number.isFinite(total)||total<=0)return reply({error:"Informe um valor total válido."},400);
-      if(!/^\\d{4}-\\d{2}-\\d{2}$/.test(soldDate))return reply({error:"Informe a data original da venda."},400);
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(soldDate))return reply({error:"Informe a data original da venda."},400);
       if(!["dinheiro","pix","cartao"].includes(paymentMethod))return reply({error:"Forma de pagamento inválida."},400);
       if(!Array.isArray(installments)||installments.length<1||installments.length>12)return reply({error:"Informe de 1 a 12 parcelas."},400);
       if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(operationId))return reply({error:"Identificador da operação inválido."},400);
@@ -964,7 +964,7 @@ Deno.serve(async (req) => {
         amount:Number(String(item?.amount||"").replace(",", ".")),
         paidAt:item?.paidAt?new Date(String(item.paidAt)+"T12:00:00-03:00").toISOString():null
       }));
-      if(normalizedInstallments.some((item:any)=>!/^\\d{4}-\\d{2}-\\d{2}$/.test(item.dueDate)||!Number.isFinite(item.amount)||item.amount<=0||(item.paidAt&&!Number.isFinite(Date.parse(item.paidAt)))))return reply({error:"Revise os valores, vencimentos e datas de pagamento das parcelas."},400);
+      if(normalizedInstallments.some((item:any)=>!/^\d{4}-\d{2}-\d{2}$/.test(item.dueDate)||!Number.isFinite(item.amount)||item.amount<=0||(item.paidAt&&!Number.isFinite(Date.parse(item.paidAt)))))return reply({error:"Revise os valores, vencimentos e datas de pagamento das parcelas."},400);
       const {data,error}=await db.rpc("wm_register_manual_sale",{
         p_tenant_id:sessionTenantId,
         p_customer_id:customerId,
@@ -1082,7 +1082,8 @@ Deno.serve(async (req) => {
           soldAt:sale.sold_at,
           paymentMethod:sale.payment_method,
           installments:sale.installments,
-          receiptCode:sale.receipt_code
+          receiptCode:sale.receipt_code,
+          description:sale.description||""
         });
         return items;
       },[]);
