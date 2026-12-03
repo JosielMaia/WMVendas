@@ -4336,13 +4336,14 @@ function ManualSaleDialog({
   const [soldAt, setSoldAt] = useState(today);
   const [firstDueDate, setFirstDueDate] = useState(today);
   const [count, setCount] = useState("2");
+  const [frequency, setFrequency] = useState("monthly");
   const [paymentMethod, setPaymentMethod] = useState("dinheiro");
   const [paidDates, setPaidDates] = useState<string[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
     if (!open) return;
     setCustomerId(""); setDescription(""); setTotal(""); setSoldAt(today);
-    setFirstDueDate(today); setCount("2"); setPaymentMethod("dinheiro");
+    setFirstDueDate(today); setCount("2"); setFrequency("monthly"); setPaymentMethod("dinheiro");
     setPaidDates([]); setError("");
   }, [open]);
   const totalValue = Number(total.replace(/\./g, "").replace(",", "."));
@@ -4351,6 +4352,10 @@ function ManualSaleDialog({
   function dueDate(index: number) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(firstDueDate)) return "";
     const [year, month, day] = firstDueDate.split("-").map(Number);
+    if (frequency !== "monthly") {
+      const date = new Date(Date.UTC(year, month - 1, day + index * Number(frequency)));
+      return [date.getUTCFullYear(), String(date.getUTCMonth() + 1).padStart(2, "0"), String(date.getUTCDate()).padStart(2, "0")].join("-");
+    }
     const date = new Date(Date.UTC(year, month - 1 + index, 1));
     const last = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
     return [date.getUTCFullYear(), String(date.getUTCMonth() + 1).padStart(2, "0"), String(Math.min(day, last)).padStart(2, "0")].join("-");
@@ -4415,6 +4420,18 @@ function ManualSaleDialog({
           <div className="field">
             <Label>Primeiro vencimento</Label>
             <Input type="date" value={firstDueDate} onChange={(event) => setFirstDueDate(event.target.value)} />
+          </div>
+          <div className="field">
+            <Label>Intervalo entre parcelas</Label>
+            <Select value={frequency} onValueChange={setFrequency}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="monthly">Mensal</SelectItem>
+                <SelectItem value="15">A cada 15 dias</SelectItem>
+                <SelectItem value="7">A cada 7 dias</SelectItem>
+                <SelectItem value="30">A cada 30 dias</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
           <div className="field full">
             <Label>Forma de recebimento</Label>
