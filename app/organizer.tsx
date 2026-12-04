@@ -54,6 +54,7 @@ export function OrganizerView({ api, notify, customers = [] }: { api: (action: s
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [filter, setFilter] = useState("open");
+  const [listMode, setListMode] = useState<"records" | "clients">("records");
   const [payingId, setPayingId] = useState<number | null>(null);
   const [payingInstallmentId, setPayingInstallmentId] = useState<number | null>(null);
   const [paymentAmount, setPaymentAmount] = useState("");
@@ -113,6 +114,22 @@ export function OrganizerView({ api, notify, customers = [] }: { api: (action: s
     .filter(item => item.financeScope === scope)
     .filter(item => filter === "all" || (filter === "open" ? ["open", "partial", "overdue"].includes(item.status) : filter === "today" ? (item.dueDate === today() || (item.reminderAt && new Date(item.reminderAt).toLocaleDateString("en-CA") === today())) && item.status !== "paid" && item.status !== "canceled" : item.status === filter))
     .sort((a, b) => (a.dueDate || "9999-12-31").localeCompare(b.dueDate || "9999-12-31")), [records, scope, filter]);
+
+  const clientDebts = useMemo(() => {
+    const grouped = new Map<string, { name: string; phone: string | null; records: RecordItem[]; balance: number; overdueCount: number }>();
+    records.filter(item => item.financeScope === scope && ["sale_other_person", "receivable", "loan_given"].includes(item.entryType) && item.status !== "paid" && item.status !== "canceled" && Math.max(0, item.amount - item.paidAmount) > 0)
+      .forEach(item => {
+        const name = item.personName?.trim() || "Cliente sem identificação";
+        const key = name.toLocaleLowerCase("pt-BR");
+        const current = grouped.get(key) || { name, phone: item.personPhone, records: [], balance: 0, overdueCount: 0 };
+        current.records.push(item);
+        current.balance += Math.max(0, item.amount - item.paidAmount);
+        if (item.installments?.length) current.overdueCount += item.installments.filter(part => part.status !== "paid" && part.dueDate < today()).length;
+        else if (item.dueDate && item.dueDate < today()) current.overdueCount += 1;
+        grouped.set(key, current);
+      });
+    return [...grouped.values()].sort((a,b) => b.balance-a.balance);
+  }, [records, scope]);
 
   const active = records.filter(item => item.financeScope === scope && ["open", "partial", "overdue"].includes(item.status));
   const outstanding = active.reduce((sum, item) => sum + Math.max(0, item.amount - item.paidAmount), 0);
@@ -275,16 +292,56 @@ export function OrganizerView({ api, notify, customers = [] }: { api: (action: s
         <footer><button type="button" className="secondary" onClick={() => setShowForm(false)}>Cancelar</button><button type="submit" disabled={saving}>{saving ? "Salvando..." : "Salvar registro"}</button></footer>
       </form>}
 
-      <div className="organizer-list-heading"><div><h2>Registros e lembretes</h2><p>Compras para terceiros, empréstimos, contas e recebimentos.</p></div>
-        <div className="organizer-filters">
-          <button className={filter === "open" ? "active" : ""} onClick={() => setFilter("open")}>Em aberto</button>
-          <button className={filter === "today" ? "active" : ""} onClick={() => setFilter("today")}>Hoje</button>
-          <button className={filter === "paid" ? "active" : ""} onClick={() => setFilter("paid")}>Pagos</button>
-          <button className={filter === "all" ? "active" : ""} onClick={() => setFilter("all")}>Todos</button>
+      <div className="organizer-list-heading"><div><h2>{listMode === "clients" ? "Débitos de clientes" : "Registros e lembretes"}</h2><p>{listMode === "clients" ? "Pendências agrupadas por cliente, mantendo cada compra ou dívida separada." : "Compras para terceiros, empréstimos, contas e recebimentos."}</p></div>
+        <div className="organizer-list-tools">
+          <div className="organizer-view-switch">
+            <button className={listMode === "records" ? "active" : ""} onClick={() => setListMode("records")}>Registros</button>
+            <button className={listMode === "clients" ? "active" : ""} onClick={() => setListMode("clients")}>Débitos de clientes ({clientDebts.length})</button>
+          </div>
+          {listMode === "records" && <div className="organizer-filters">
+            <button className={filter === "open" ? "active" : ""} onClick={() => setFilter("open")}>Em aberto</button>
+            <button className={filter === "today" ? "active" : ""} onClick={() => setFilter("today")}>Hoje</button>
+            <button className={filter === "paid" ? "active" : ""} onClick={() => setFilter("paid")}>Pagos</button>
+            <button className={filter === "all" ? "active" : ""} onClick={() => setFilter("all")}>Todos</button>
+          </div>}
         </div>
       </div>
 
-      {loading ? <div className="organizer-empty">Carregando seus registros...</div> : visible.length === 0 ? <div className="organizer-empty"><ClipboardList/><b>Nenhum registro nesta lista</b><span>Use “Novo registro” para anotar uma compra, empréstimo ou conta.</span></div> :
+      {!loading && listMode === "clients" ? (clientDebts.length === 0 ? <div className="organizer-empty"><ClipboardList/><b>Nenhum débito de cliente em aberto</b><span>Quando houver compras, empréstimos ou valores a receber, eles aparecerão agrupados aqui.</span></div> :
+        <div className="organizer-client-groups">{clientDebts.map(client => <article className="organizer-client-card" key={client.name.toLocaleLowerCase("pt-BR")}>
+          <header><div><b>{client.name}</b><small>{client.records.length} {client.records.length === 1 ? "débito" : "débitos"} individuais{client.overdueCount ? ` · ${client.overdueCount} parcela(s) vencida(s)` : ""}</small></div><strong>{money(client.balance)}</strong></header>
+          {client.records.map(item => {
+            const balance = Math.max(0,item.amount-item.paidAmount);
+            const link = reminderLink(item);
+            return <div className="organizer-client-debt" key={item.id}>
+              <div className="organizer-client-debt-title"><b>{item.description}</b><span>Total {money(item.amount)} · Pago {money(item.paidAmount)} · Saldo {money(balance)}</span></div>
+              {item.installments?.length ? <div className="organizer-client-installments">{item.installments.map(part => {
+                const partBalance = Math.max(0,part.amount-part.paidAmount);
+                const selected = payingId === item.id && payingInstallmentId === part.id;
+                return <div className="organizer-client-installment" key={part.id}>
+                  <div><b>{part.installmentNumber}ª parcela · {money(part.amount)}</b><small>{part.status === "paid" ? "Quitada" : part.status === "partial" ? "Parcial" : "Em aberto"} · Vence {dateLabel(part.dueDate)}{part.paidAmount ? ` · Recebido ${money(part.paidAmount)}` : ""}</small></div>
+                  {partBalance > 0 && <button type="button" onClick={() => { setPayingId(selected ? null : item.id); setPayingInstallmentId(selected ? null : part.id); setPaymentAmount(partBalance.toFixed(2).replace(".",",")); }}> <Check/> {selected ? "Fechar" : "Registrar recebimento"}</button>}
+                  {selected && <div className="organizer-payment organizer-client-payment">
+                    <label>Valor recebido<input value={paymentAmount} onChange={event => setPaymentAmount(event.target.value)} inputMode="decimal"/></label>
+                    <label>Forma<select value={paymentMethod} onChange={event => setPaymentMethod(event.target.value)}><option value="pix">PIX</option><option value="dinheiro">Dinheiro</option><option value="transferencia">Transferência</option><option value="cartao">Cartão</option><option value="outro">Outro</option></select></label>
+                    <button disabled={saving} onClick={() => void registerPayment(item,part.id)}>{saving ? "Salvando..." : "Confirmar recebimento"}</button>
+                  </div>}
+                </div>;
+              })}</div> : <div className="organizer-client-installment">
+                <div><b>Saldo a receber: {money(balance)}</b><small>{item.dueDate ? `Vencimento ${dateLabel(item.dueDate)}` : "Sem vencimento definido"}</small></div>
+                <button type="button" onClick={() => { const selected=payingId===item.id; setPayingId(selected?null:item.id); setPayingInstallmentId(null); setPaymentAmount(balance.toFixed(2).replace(".",",")); }}><Check/> {payingId===item.id ? "Fechar" : "Registrar recebimento"}</button>
+                {payingId===item.id && <div className="organizer-payment organizer-client-payment">
+                  <label>Valor recebido<input value={paymentAmount} onChange={event => setPaymentAmount(event.target.value)} inputMode="decimal"/></label>
+                  <label>Forma<select value={paymentMethod} onChange={event => setPaymentMethod(event.target.value)}><option value="pix">PIX</option><option value="dinheiro">Dinheiro</option><option value="transferencia">Transferência</option><option value="cartao">Cartão</option><option value="outro">Outro</option></select></label>
+                  <button disabled={saving} onClick={() => void registerPayment(item)}>{saving ? "Salvando..." : "Confirmar recebimento"}</button>
+                </div>}
+              </div>}
+              {link && <a className="organizer-client-whatsapp" href={link} target="_blank" rel="noreferrer"><MessageCircle/> Lembrar pelo WhatsApp</a>}
+            </div>;
+          })}
+        </article>)}</div>) : null}
+
+      {listMode === "records" && (loading ? <div className="organizer-empty">Carregando seus registros...</div> : visible.length === 0 ? <div className="organizer-empty"><ClipboardList/><b>Nenhum registro nesta lista</b><span>Use “Novo registro” para anotar uma compra, empréstimo ou conta.</span></div> :
         <div className="organizer-records">{visible.map(item => {
           const balance = Math.max(0, item.amount - item.paidAmount);
           const link = reminderLink(item);
@@ -304,7 +361,7 @@ export function OrganizerView({ api, notify, customers = [] }: { api: (action: s
                   return <span key={part.id}>
                     Parcela {part.installmentNumber}/{item.installments!.length} · {money(part.amount)} · {partStatus} · Vence {dateLabel(part.dueDate)}
                     {part.paidAmount > 0 ? ` · Pago ${money(part.paidAmount)}` : ""}
-                    {partBalance > 0 && <button type="button" onClick={() => { setPayingId(item.id); setPayingInstallmentId(part.id); setPaymentAmount(partBalance.toFixed(2).replace(".", ",")); }}>Registrar pagamento desta parcela</button>}
+                    {partBalance > 0 && <button type="button" className="organizer-installment-pay" onClick={() => { const selected=payingId===item.id && payingInstallmentId===part.id; setPayingId(selected?null:item.id); setPayingInstallmentId(selected?null:part.id); setPaymentAmount(partBalance.toFixed(2).replace(".", ",")); }}><Check/> {payingId===item.id && payingInstallmentId===part.id ? "Fechar pagamento" : "Registrar pagamento"}</button>}
                   </span>;
                 })}
               </div>}
@@ -321,7 +378,7 @@ export function OrganizerView({ api, notify, customers = [] }: { api: (action: s
             </div>
             <div className="organizer-record-value"><strong>{money(item.amount)}</strong><small>Saldo {money(balance)}</small></div>
           </article>;
-        })}</div>}
+        })}</div>)}
     </section>
   );
 }
